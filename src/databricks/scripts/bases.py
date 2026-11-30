@@ -10,8 +10,15 @@ from dataclasses import dataclass, asdict
 RAIZ = Path(__file__).resolve().parents[3]
 
 URL_BASE = 'https://dados.anvisa.gov.br/dados/'
-REQUEST_TIMEOUT = 30
+REQUEST_TIMEOUT = (10, 60)
 DESTINO = RAIZ / 'dados'
+
+ERROS_HTTP = {429, 500, 502, 503, 504}
+ERROS_REDE = (
+    requests.ConnectionError, 
+    requests.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+)
 
 MANIFESTO = DESTINO / "manifesto.jsonl"
 @dataclass(frozen=True)
@@ -39,14 +46,14 @@ FONTES = [
     Fonte("fp_hipertensao", "https://demas-dados-abertos.s3.amazonaws.com/csv/sntpbh.csv.zip", "data_download"),
 ]
 
-def pasta_destino(fonte: Fonte) -> Path:
+def _pasta_destino(fonte: Fonte) -> Path:
     if fonte.particao == 'competencia':
         pasta = DESTINO / fonte.nome / f"competencia={fonte.competencia.strftime('%Y%m')}"
     else:
         pasta = DESTINO / fonte.nome / f"data_download={date.today().isoformat()}"    
     return pasta
 
-def extrair_zip(caminho: Path) -> list[str]:
+def _extrair_zip(caminho: Path) -> list[str]:
     with ZipFile(caminho, mode="r") as zf:
         pasta = caminho.parent
         zf.extractall(pasta)
@@ -54,7 +61,7 @@ def extrair_zip(caminho: Path) -> list[str]:
     return namelist
 
 def baixar_stream(fonte: Fonte) -> Download:
-    pasta = pasta_destino(fonte)
+    pasta = _pasta_destino(fonte)
     pasta.mkdir(parents=True, exist_ok=True)
     
     fonte_url = fonte.url
@@ -101,7 +108,7 @@ def ultimo_download(fonte_nome: str) -> dict | None:
     
     return ultimo 
  
-def get_etag(url: str) -> str | None:
+def _get_etag(url: str) -> str | None:
     r = requests.head(url=url, timeout=REQUEST_TIMEOUT, allow_redirects=True)
     r.raise_for_status()
     etag = r.headers.get("ETag")
@@ -125,7 +132,25 @@ def precisa_baixar(fonte: Fonte, ultimo: dict | None, etag_atual: str | None) ->
         print(f"[{fonte.nome}] etags são iguais mas arquivo não existe na pasta")
         return True
     return False
-   
+
+def _deve_repetir_requisicao(e: Exception) -> bool:    
+    if isinstance(e, ERROS_REDE): return True
+    if isinstance(e, requests.HTTPError) and e.response.status_code in ERROS_HTTP: return True
+    return False
+
+def retry(func, *args, tentativas: int = 3):
+    for t in range(tentativas):
+        try:
+            func(*args)
+        except Exception as e:
+            if _deve_repetir_requisicao(e):
+                raise
+            if t == 3:
+                raise
+            else:
+                
+                ...
+
 def registrar(download: Download, extraidos: list[str]):
     registro = asdict(download)
     
@@ -141,14 +166,14 @@ def main():
     for fonte in FONTES:
         try:
             u = ultimo_download(fonte.nome)
-            et = get_etag(fonte.url)
+            et = _get_etag(fonte.url)
             if not precisa_baixar(fonte, u, et):
                 print(f"[{fonte.nome}] sem atualização (ETag {et})")
                 continue
             download = baixar_stream(fonte)
             extraidos = []
             if download.caminho.suffix == ".zip":
-                extraidos = extrair_zip(download.caminho)
+                extraidos = _extrair_zip(download.caminho)
             registrar(download, extraidos)
             print(f"[{fonte.nome}] ok: {download.caminho} | sha256={download.sha256[:12]}" )
         except Exception as e:
