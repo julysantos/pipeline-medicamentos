@@ -1,20 +1,24 @@
+import time
 import hashlib
+from random import uniform
 import requests
 import json
 from pathlib import Path
-from datetime import date
 from zipfile import ZipFile
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from dataclasses import dataclass, asdict
+
+from exceptions import TamanhoDivergenteError
 
 RAIZ = Path(__file__).resolve().parents[3]
 
 URL_BASE = 'https://dados.anvisa.gov.br/dados/'
-REQUEST_TIMEOUT = (10, 60)
+REQUEST_TIMEOUT = (15, 60)
 DESTINO = RAIZ / 'dados'
 
 ERROS_HTTP = {429, 500, 502, 503, 504}
-ERROS_REDE = (
+ERROS_PARA_RETENTATIVA = (
+    TamanhoDivergenteError,
     requests.ConnectionError, 
     requests.Timeout,
     requests.exceptions.ChunkedEncodingError,
@@ -86,7 +90,7 @@ def baixar_stream(fonte: Fonte) -> Download:
                 hash_.update(chunk)
                 tamanho += len(chunk)
         if c_len is not None and r.headers.get("Content-Encoding") is None and tamanho != int(c_len):
-            raise ValueError(f"O tamanho dos dados não coincide. Valor de bytes: {tamanho} | Valor de Content-Length: {int(c_len)}")  
+            raise TamanhoDivergenteError(esperado=int(c_len), recebido=tamanho)
         parcial.replace(caminho)
         sha256 = hash_.hexdigest()
         
@@ -134,22 +138,23 @@ def precisa_baixar(fonte: Fonte, ultimo: dict | None, etag_atual: str | None) ->
     return False
 
 def _deve_repetir_requisicao(e: Exception) -> bool:    
-    if isinstance(e, ERROS_REDE): return True
+    if isinstance(e, ERROS_PARA_RETENTATIVA): return True
     if isinstance(e, requests.HTTPError) and e.response.status_code in ERROS_HTTP: return True
     return False
 
 def retry(func, *args, tentativas: int = 3):
     for t in range(tentativas):
         try:
-            func(*args)
+            return func(*args)
         except Exception as e:
-            if _deve_repetir_requisicao(e):
+            if not _deve_repetir_requisicao(e):
                 raise
-            if t == 3:
+            if t == tentativas - 1:
                 raise
             else:
-                
-                ...
+                j = uniform(0, 1)
+                print(f"[tentativa {t + 1}/{tentativas}] Erro: {e}. Tentando novamente em {2 ** t + j:.2f} segundos...")
+                time.sleep(2 ** t + j)
 
 def registrar(download: Download, extraidos: list[str]):
     registro = asdict(download)
@@ -166,11 +171,11 @@ def main():
     for fonte in FONTES:
         try:
             u = ultimo_download(fonte.nome)
-            et = _get_etag(fonte.url)
+            et = retry(_get_etag, fonte.url)
             if not precisa_baixar(fonte, u, et):
                 print(f"[{fonte.nome}] sem atualização (ETag {et})")
                 continue
-            download = baixar_stream(fonte)
+            download = retry(baixar_stream, fonte)
             extraidos = []
             if download.caminho.suffix == ".zip":
                 extraidos = _extrair_zip(download.caminho)
