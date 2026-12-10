@@ -7,7 +7,6 @@ from pathlib import Path
 from zipfile import ZipFile
 from datetime import date, datetime, timezone
 from dataclasses import dataclass, asdict
-
 from exceptions import TamanhoDivergenteError
 
 RAIZ = Path(__file__).resolve().parents[3]
@@ -31,6 +30,12 @@ class Fonte:
     url: str
     particao: str
     competencia: date | None = None
+
+    @property
+    def rotulo(self) -> str:
+        if self.competencia is None:
+            return self.nome
+        return f"{self.nome} {self.competencia:%Y%m}"
     
 @dataclass(frozen=True)
 class Download:
@@ -42,6 +47,7 @@ class Download:
     etag: str | None
     last_modified: str | None
     baixado_em: datetime
+    competencia: date | None = None
 
     
 FONTES = [
@@ -70,6 +76,7 @@ def baixar_stream(fonte: Fonte) -> Download:
     
     fonte_url = fonte.url
     fonte_nome = fonte.nome
+    rotulo = fonte.rotulo
     
     nome = fonte_url.rsplit("/", 1)[-1]
     caminho = pasta / nome
@@ -85,20 +92,72 @@ def baixar_stream(fonte: Fonte) -> Download:
         with parcial.open("wb") as arquivo:
             hash_ = hashlib.sha256()
             tamanho = 0
+            mib = 1024 * 1024
+            tamanho_marco = 100 * mib
+            proximo_marco = tamanho_marco
+            total_mib = (
+                round(int(c_len) / mib)
+                if c_len is not None and r.headers.get("Content-Encoding") is None
+                else None
+            )
             for chunk in r.iter_content(chunk_size=1024*1024):
                 arquivo.write(chunk)
                 hash_.update(chunk)
                 tamanho += len(chunk)
+                while tamanho >= proximo_marco:
+                    baixado_mib = proximo_marco // mib
+                    progresso = (
+                        f"{baixado_mib} de {total_mib} MiB baixados"
+                        if total_mib is not None
+                        else f"{baixado_mib} MiB baixados"
+                    )
+                    print(
+                        f"[{rotulo}] {progresso}",
+                        flush=True,
+                    )
+                    proximo_marco += tamanho_marco
         if c_len is not None and r.headers.get("Content-Encoding") is None and tamanho != int(c_len):
             raise TamanhoDivergenteError(esperado=int(c_len), recebido=tamanho)
         parcial.replace(caminho)
         sha256 = hash_.hexdigest()
         
-    return Download(fonte_nome, fonte_url, caminho, tamanho, sha256, etag, last_modified, baixado_em)
+    return Download(
+        fonte_nome,
+        fonte_url,
+        caminho,
+        tamanho,
+        sha256,
+        etag,
+        last_modified,
+        baixado_em,
+        competencia=fonte.competencia,
+    )
 
-def ultimo_download(fonte_nome: str) -> dict | None:
+def fontes_sngpc(inicio: date, fim: date) -> list[Fonte]:
+    atual = date(inicio.year, inicio.month, 1)
+    fontes = []
+
+    while atual <= fim:
+        url_mes = (
+            URL_BASE
+            + "SNGPC/Industrializados/EDA_Industrializados_"
+            + atual.strftime("%Y%m")
+            + ".csv"
+        )
+        fontes.append(Fonte("sngpc", url_mes, "competencia", competencia=atual))
+
+        if atual.month == 12:
+            atual = date(atual.year + 1, 1, 1)
+        else:
+            atual = date(atual.year, atual.month + 1, 1)
+
+    return fontes
+
+def ultimo_download(fonte_nome: str, competencia: date | None = None) -> dict | None:
     if not MANIFESTO.exists():
         return None
+
+    competencia_texto = competencia.isoformat() if competencia is not None else None
     
     with MANIFESTO.open("r", encoding="utf-8") as m:
         ultimo = None
@@ -107,7 +166,10 @@ def ultimo_download(fonte_nome: str) -> dict | None:
             if not linha:
                 continue
             registro = json.loads(linha)
-            if registro["fonte"] == fonte_nome:
+            if (
+                registro["fonte"] == fonte_nome
+                and registro.get("competencia") == competencia_texto
+            ):
                 ultimo = registro
     
     return ultimo 
@@ -120,20 +182,20 @@ def _get_etag(url: str) -> str | None:
 
 def precisa_baixar(fonte: Fonte, ultimo: dict | None, etag_atual: str | None) -> bool:
     if ultimo is None:
-        print(f"[{fonte.nome}] primeiro download")
+        print(f"[{fonte.rotulo}] primeiro download")
         return True
     
     caminho = RAIZ / ultimo["caminho"]
     etag_ultimo = ultimo.get("etag")
     
     if etag_ultimo is None or etag_atual is None:
-        print(f"[{fonte.nome}] uma das etags é nula")
+        print(f"[{fonte.rotulo}] uma das etags é nula")
         return True
     if etag_ultimo != etag_atual:
-        print(f"[{fonte.nome}] última etag baixada {etag_ultimo} x etag atual {etag_atual}: etags são diferentes")
+        print(f"[{fonte.rotulo}] última etag baixada {etag_ultimo} x etag atual {etag_atual}: etags são diferentes")
         return True
     if not caminho.exists():
-        print(f"[{fonte.nome}] etags são iguais mas arquivo não existe na pasta")
+        print(f"[{fonte.rotulo}] etags são iguais mas arquivo não existe na pasta")
         return True
     return False
 
@@ -161,6 +223,8 @@ def registrar(download: Download, extraidos: list[str]):
     
     registro["caminho"] = download.caminho.relative_to(RAIZ).as_posix()
     registro["baixado_em"] = download.baixado_em.isoformat()
+    if download.competencia is not None:
+        registro["competencia"] = download.competencia.isoformat()
     registro["extraidos"] = extraidos
     
     with MANIFESTO.open("a", encoding="utf-8") as f:
@@ -168,22 +232,30 @@ def registrar(download: Download, extraidos: list[str]):
 
 def main():
     erros = []
-    for fonte in FONTES:
+    for fonte in FONTES + fontes_sngpc(date(2026, 10, 1), date(2026, 10, 1)):
         try:
-            u = ultimo_download(fonte.nome)
+            u = ultimo_download(fonte.nome, fonte.competencia)
             et = retry(_get_etag, fonte.url)
             if not precisa_baixar(fonte, u, et):
-                print(f"[{fonte.nome}] sem atualização (ETag {et})")
+                print(f"[{fonte.rotulo}] sem atualização (ETag {et})")
                 continue
             download = retry(baixar_stream, fonte)
             extraidos = []
             if download.caminho.suffix == ".zip":
                 extraidos = _extrair_zip(download.caminho)
             registrar(download, extraidos)
-            print(f"[{fonte.nome}] ok: {download.caminho} | sha256={download.sha256[:12]}" )
+            print(f"[{fonte.rotulo}] ok: {download.caminho} | sha256={download.sha256[:12]}" )
         except Exception as e:
-            erros.append(fonte.nome)
-            print(f"{fonte.nome}: {e}")
+            if (
+                fonte.competencia is not None
+                and isinstance(e, requests.HTTPError)
+                and e.response is not None
+                and e.response.status_code == 404
+            ):
+                print(f"[{fonte.rotulo}] não publicado")
+            else:
+                erros.append(fonte.rotulo)
+                print(f"[{fonte.rotulo}] {e}")
     if erros:
         print(f"\nConfira os erros e rode de novo para tentar: {' '.join(map(str, erros))}")
     print(f"\nArquivos em: {DESTINO}")
