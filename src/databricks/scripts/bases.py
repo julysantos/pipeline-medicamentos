@@ -1,5 +1,6 @@
 import time
 import hashlib
+import argparse
 from random import uniform
 import requests
 import json
@@ -55,6 +56,45 @@ FONTES = [
     Fonte("registro", URL_BASE + "DADOS_ABERTOS_MEDICAMENTOS.csv", "data_download"),
     Fonte("fp_hipertensao", "https://demas-dados-abertos.s3.amazonaws.com/csv/sntpbh.csv.zip", "data_download"),
 ]
+
+
+def competencia(texto: str) -> date:
+    try:
+        resultado = datetime.strptime(texto, "%Y%m").date()
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"Competência inválida: {texto!r}. Use AAAAMM, por exemplo 202610."
+        ) from exc
+
+    if resultado.strftime("%Y%m") != texto:
+        raise argparse.ArgumentTypeError(
+            f"Competência inválida: {texto!r}. Use AAAAMM, por exemplo 202610."
+        )
+    return resultado
+
+
+def montar_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Baixa bases públicas de medicamentos.")
+    parser.add_argument(
+        "--fontes",
+        nargs="+",
+        choices=[fonte.nome for fonte in FONTES] + ["sngpc"],
+        default=[fonte.nome for fonte in FONTES],
+        help="Fontes para baixar (padrão: todas, exceto sngpc).",
+    )
+    parser.add_argument(
+        "--inicio",
+        type=competencia,
+        help="Primeira competência do SNGPC, no formato AAAAMM.",
+    )
+    parser.add_argument(
+        "--fim",
+        type=competencia,
+        default=None,
+        help="Última competência do SNGPC, no formato AAAAMM (padrão: --inicio).",
+    )
+    return parser
+
 
 def _pasta_destino(fonte: Fonte) -> Path:
     if fonte.particao == 'competencia':
@@ -230,9 +270,23 @@ def registrar(download: Download, extraidos: list[str]):
     with MANIFESTO.open("a", encoding="utf-8") as f:
         f.write(json.dumps(registro, ensure_ascii=False) + "\n")
 
-def main():
+def main(argv: list[str] | None = None) -> int:
+    parser = montar_parser()
+    args = parser.parse_args(argv)
+
+    fontes = [fonte for fonte in FONTES if fonte.nome in args.fontes]
+    if "sngpc" in args.fontes:
+        if args.inicio is None:
+            parser.error("--inicio é obrigatório quando sngpc é selecionado.")
+        fim = args.fim if args.fim is not None else args.inicio
+        if fim < args.inicio:
+            parser.error("--fim deve ser igual ou posterior a --inicio.")
+        fontes.extend(fontes_sngpc(args.inicio, fim))
+    elif args.inicio is not None or args.fim is not None:
+        print("Aviso: --inicio/--fim foram ignorados porque sngpc não foi selecionado.")
+
     erros = []
-    for fonte in FONTES + fontes_sngpc(date(2026, 10, 1), date(2026, 10, 1)):
+    for fonte in fontes:
         try:
             u = ultimo_download(fonte.nome, fonte.competencia)
             et = retry(_get_etag, fonte.url)
@@ -259,6 +313,7 @@ def main():
     if erros:
         print(f"\nConfira os erros e rode de novo para tentar: {' '.join(map(str, erros))}")
     print(f"\nArquivos em: {DESTINO}")
+    return 1 if erros else 0
 
 if __name__ ==  "__main__":
-    main()
+    raise SystemExit(main())
