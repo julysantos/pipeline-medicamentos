@@ -6,16 +6,20 @@ import bases
 
 
 @pytest.fixture(autouse=True)
-def rede_safenet(monkeypatch, tmp_path):
+def rede_safenet(monkeypatch):
     def bloquear_rede(*args, **kwargs):
         raise AssertionError("teste tentou acessar a rede")
 
     monkeypatch.setattr(bases.requests, "get", bloquear_rede)
     monkeypatch.setattr(bases.requests, "head", bloquear_rede)
     monkeypatch.setattr(bases.time, "sleep", lambda segundos: None)
-    monkeypatch.setattr(bases, "RAIZ", tmp_path)
-    monkeypatch.setattr(bases, "DESTINO", tmp_path / "dados")
-    monkeypatch.setattr(bases, "MANIFESTO", tmp_path / "dados" / "_manifesto")
+
+
+def test_parser_define_destino_padrao_e_aceita_override(tmp_path):
+    parser = bases.montar_parser()
+
+    assert parser.parse_args([]).destino == bases.RAIZ / "dados"
+    assert parser.parse_args(["--destino", str(tmp_path)]).destino == tmp_path
 
 
 @pytest.mark.parametrize(
@@ -64,18 +68,23 @@ def test_precisa_baixar_confere_etag_e_arquivo(
     tmp_path, ultimo, etag_atual, arquivo_existe, esperado
 ):
     fonte = bases.Fonte("cmed", "https://exemplo/base.csv", "data_download")
-    caminho = tmp_path / "dados" / "base.csv"
+    caminho = tmp_path / "base.csv"
     if arquivo_existe:
         caminho.parent.mkdir(parents=True, exist_ok=True)
         caminho.touch()
 
-    assert bases.precisa_baixar(fonte, ultimo, etag_atual) is esperado
+    registro = ultimo
+    if registro is not None:
+        registro = {**registro, "caminho": "base.csv"}
+
+    assert bases.precisa_baixar(fonte, registro, etag_atual, tmp_path) is esperado
 
 
 def test_ultimo_download_retorna_registro_mais_recente_da_fonte_e_competencia(
-    monkeypatch,
+    tmp_path, monkeypatch
 ):
-    bases.MANIFESTO.mkdir(parents=True)
+    manifesto = tmp_path / "_manifesto"
+    manifesto.mkdir(parents=True)
     mais_novo = {
         "fonte": "sngpc",
         "competencia": "2026-10-01",
@@ -102,15 +111,15 @@ def test_ultimo_download_retorna_registro_mais_recente_da_fonte_e_competencia(
             "etag": "outro mês",
         },
     ]
-    arquivo_novo = bases.MANIFESTO / "01_novo.json"
-    arquivo_antigo = bases.MANIFESTO / "02_antigo.json"
+    arquivo_novo = manifesto / "01_novo.json"
+    arquivo_antigo = manifesto / "02_antigo.json"
     arquivo_novo.write_text(bases.json.dumps(mais_novo), encoding="utf-8")
     arquivo_antigo.write_text(bases.json.dumps(mais_antigo), encoding="utf-8")
     for indice, registro in enumerate(outros):
-        (bases.MANIFESTO / f"outro_{indice}.json").write_text(
+        (manifesto / f"outro_{indice}.json").write_text(
             bases.json.dumps(registro), encoding="utf-8"
         )
-    (bases.MANIFESTO / "03_incompleto.json.part").write_text(
+    (manifesto / "03_incompleto.json.part").write_text(
         bases.json.dumps(
             {
                 **mais_novo,
@@ -121,10 +130,10 @@ def test_ultimo_download_retorna_registro_mais_recente_da_fonte_e_competencia(
         encoding="utf-8",
     )
 
-    glob_original = type(bases.MANIFESTO).glob
+    glob_original = type(manifesto).glob
 
     def glob_em_ordem_nao_cronologica(pasta, padrao):
-        if pasta == bases.MANIFESTO and padrao == "*.json":
+        if pasta == manifesto and padrao == "*.json":
             demais_arquivos = (
                 arquivo
                 for arquivo in glob_original(pasta, padrao)
@@ -133,26 +142,27 @@ def test_ultimo_download_retorna_registro_mais_recente_da_fonte_e_competencia(
             return iter([arquivo_novo, arquivo_antigo, *demais_arquivos])
         return glob_original(pasta, padrao)
 
-    monkeypatch.setattr(type(bases.MANIFESTO), "glob", glob_em_ordem_nao_cronologica)
+    monkeypatch.setattr(type(manifesto), "glob", glob_em_ordem_nao_cronologica)
 
-    resultado = bases.ultimo_download("sngpc", bases.date(2026, 10, 1))
+    resultado = bases.ultimo_download("sngpc", tmp_path, bases.date(2026, 10, 1))
 
     assert resultado["etag"] == "atual"
 
 
-def test_ultimo_download_sem_manifesto_retorna_none():
-    assert bases.ultimo_download("cmed") is None
+def test_ultimo_download_sem_manifesto_retorna_none(tmp_path):
+    assert bases.ultimo_download("cmed", tmp_path) is None
 
 
-def test_ultimo_download_aceita_espacos_em_arquivo_json():
-    bases.MANIFESTO.mkdir(parents=True)
-    (bases.MANIFESTO / "registro.json").write_text(
+def test_ultimo_download_aceita_espacos_em_arquivo_json(tmp_path):
+    manifesto = tmp_path / "_manifesto"
+    manifesto.mkdir(parents=True)
+    (manifesto / "registro.json").write_text(
         '\n{"fonte": "cmed", "competencia": null, "etag": "v1", '
         '"baixado_em": "2026-12-14T12:00:00+00:00"}\n',
         encoding="utf-8",
     )
 
-    assert bases.ultimo_download("cmed")["etag"] == "v1"
+    assert bases.ultimo_download("cmed", tmp_path)["etag"] == "v1"
 
 
 @pytest.mark.parametrize(
@@ -163,12 +173,12 @@ def test_ultimo_download_aceita_espacos_em_arquivo_json():
     ],
 )
 def test_registrar_cria_arquivo_json_atomico(
-    fonte, competencia, nome_esperado
+    tmp_path, fonte, competencia, nome_esperado
 ):
     download = bases.Download(
         fonte=fonte,
         url="https://exemplo/base.csv",
-        caminho=bases.RAIZ / "dados" / "base.csv",
+        caminho=tmp_path / "base.csv",
         bytes=5,
         sha256="abc123",
         etag='"v1"',
@@ -179,20 +189,21 @@ def test_registrar_cria_arquivo_json_atomico(
         competencia=competencia,
     )
 
-    bases.registrar(download, ["base.csv"])
+    bases.registrar(download, ["base.csv"], tmp_path)
     segundo_download = replace(
         download,
         baixado_em=download.baixado_em.replace(microsecond=123457),
     )
-    bases.registrar(segundo_download, ["base.csv"])
+    bases.registrar(segundo_download, ["base.csv"], tmp_path)
 
-    arquivos = list(bases.MANIFESTO.glob("*.json"))
+    manifesto = tmp_path / "_manifesto"
+    arquivos = list(manifesto.glob("*.json"))
     assert len(arquivos) == 2
     arquivo = next(arquivo for arquivo in arquivos if arquivo.name == nome_esperado)
     assert all(":" not in arquivo.name for arquivo in arquivos)
-    assert not list(bases.MANIFESTO.glob("*.part"))
+    assert not list(manifesto.glob("*.part"))
     registro = bases.json.loads(arquivo.read_text(encoding="utf-8"))
-    assert registro["caminho"] == "dados/base.csv"
+    assert registro["caminho"] == "base.csv"
     assert registro["extraidos"] == ["base.csv"]
     assert registro["baixado_em"] == "2026-12-15T11:22:33.123456+00:00"
 
@@ -260,7 +271,7 @@ class RespostaFalsa:
         yield self.conteudo[3:]
 
 
-def test_baixar_stream_grava_arquivo_e_calcula_sha256(monkeypatch):
+def test_baixar_stream_grava_arquivo_e_calcula_sha256(monkeypatch, tmp_path):
     conteudo = b"dados simulados"
     resposta = RespostaFalsa(conteudo, tamanho=len(conteudo))
     chamadas = []
@@ -272,7 +283,7 @@ def test_baixar_stream_grava_arquivo_e_calcula_sha256(monkeypatch):
     monkeypatch.setattr(bases.requests, "get", get_falso)
     fonte = bases.Fonte("cmed", "https://exemplo/base.csv", "data_download")
 
-    download = bases.baixar_stream(fonte)
+    download = bases.baixar_stream(fonte, tmp_path)
 
     assert download.caminho.read_bytes() == conteudo
     assert download.bytes == len(conteudo)
@@ -289,13 +300,15 @@ def test_baixar_stream_grava_arquivo_e_calcula_sha256(monkeypatch):
     ]
 
 
-def test_baixar_stream_falha_quando_content_length_nao_confere(monkeypatch):
+def test_baixar_stream_falha_quando_content_length_nao_confere(
+    monkeypatch, tmp_path
+):
     resposta = RespostaFalsa(b"dados", tamanho=100)
     monkeypatch.setattr(bases.requests, "get", lambda **kwargs: resposta)
     fonte = bases.Fonte("cmed", "https://exemplo/base.csv", "data_download")
 
     with pytest.raises(bases.TamanhoDivergenteError) as erro:
-        bases.baixar_stream(fonte)
+        bases.baixar_stream(fonte, tmp_path)
 
     assert erro.value.esperado == 100
     assert erro.value.recebido == len(b"dados")
@@ -308,16 +321,23 @@ def test_fixture_bloqueia_get_e_head():
         bases.requests.head("https://exemplo/")
 
 
-def test_main_retorna_zero_quando_nao_ha_atualizacao(monkeypatch):
+def test_main_retorna_zero_quando_nao_ha_atualizacao(monkeypatch, tmp_path):
     fonte = bases.Fonte("cmed", "https://exemplo/base.csv", "data_download")
+    destinos = []
     monkeypatch.setattr(bases, "FONTES", [fonte])
     monkeypatch.setattr(bases, "_get_etag", lambda url: '"v1"')
-    monkeypatch.setattr(bases, "precisa_baixar", lambda *args: False)
 
-    assert bases.main(["--fontes", "cmed"]) == 0
+    def sem_atualizacao(fonte, ultimo, etag, destino):
+        destinos.append(destino)
+        return False
+
+    monkeypatch.setattr(bases, "precisa_baixar", sem_atualizacao)
+
+    assert bases.main(["--fontes", "cmed", "--destino", str(tmp_path)]) == 0
+    assert destinos == [tmp_path]
 
 
-def test_main_retorna_um_quando_uma_fonte_falha(monkeypatch):
+def test_main_retorna_um_quando_uma_fonte_falha(monkeypatch, tmp_path):
     fonte = bases.Fonte("cmed", "https://exemplo/base.csv", "data_download")
     monkeypatch.setattr(bases, "FONTES", [fonte])
 
@@ -326,7 +346,7 @@ def test_main_retorna_um_quando_uma_fonte_falha(monkeypatch):
 
     monkeypatch.setattr(bases, "_get_etag", falha_etag)
 
-    assert bases.main(["--fontes", "cmed"]) == 1
+    assert bases.main(["--fontes", "cmed", "--destino", str(tmp_path)]) == 1
 
 
 @pytest.mark.parametrize(

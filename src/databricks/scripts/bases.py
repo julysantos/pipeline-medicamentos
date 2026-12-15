@@ -14,7 +14,6 @@ RAIZ = Path(__file__).resolve().parents[3]
 
 URL_BASE = 'https://dados.anvisa.gov.br/dados/'
 REQUEST_TIMEOUT = (15, 60)
-DESTINO = RAIZ / 'dados'
 
 ERROS_HTTP = {429, 500, 502, 503, 504}
 ERROS_PARA_RETENTATIVA = (
@@ -24,7 +23,6 @@ ERROS_PARA_RETENTATIVA = (
     requests.exceptions.ChunkedEncodingError,
 )
 
-MANIFESTO = DESTINO / "_manifesto"
 @dataclass(frozen=True)
 class Fonte:
     nome: str
@@ -93,14 +91,20 @@ def montar_parser() -> argparse.ArgumentParser:
         default=None,
         help="Última competência do SNGPC, no formato AAAAMM (padrão: --inicio).",
     )
+    parser.add_argument(
+        "--destino",
+        type=Path,
+        default=RAIZ / "dados",
+        help="Diretório de destino para os arquivos baixados (padrão: %(default)s).",
+    )
     return parser
 
 
-def _pasta_destino(fonte: Fonte) -> Path:
+def _pasta_destino(fonte: Fonte, destino: Path) -> Path:
     if fonte.particao == 'competencia':
-        pasta = DESTINO / fonte.nome / f"competencia={fonte.competencia.strftime('%Y%m')}"
+        pasta = destino / fonte.nome / f"competencia={fonte.competencia.strftime('%Y%m')}"
     else:
-        pasta = DESTINO / fonte.nome / f"data_download={date.today().isoformat()}"    
+        pasta = destino / fonte.nome / f"data_download={date.today().isoformat()}"
     return pasta
 
 def _extrair_zip(caminho: Path) -> list[str]:
@@ -110,8 +114,8 @@ def _extrair_zip(caminho: Path) -> list[str]:
         namelist = zf.namelist()
     return namelist
 
-def baixar_stream(fonte: Fonte) -> Download:
-    pasta = _pasta_destino(fonte)
+def baixar_stream(fonte: Fonte, destino: Path) -> Download:
+    pasta = _pasta_destino(fonte, destino)
     pasta.mkdir(parents=True, exist_ok=True)
     
     fonte_url = fonte.url
@@ -193,13 +197,15 @@ def fontes_sngpc(inicio: date, fim: date) -> list[Fonte]:
 
     return fontes
 
-def ultimo_download(fonte_nome: str, competencia: date | None = None) -> dict | None:
-    if not MANIFESTO.exists():
+def ultimo_download(fonte_nome: str, destino: Path, competencia: date | None = None) -> dict | None:
+    manifesto = destino / "_manifesto"
+
+    if not manifesto.exists():
         return None
 
     competencia_texto = competencia.isoformat() if competencia is not None else None
     registros = []
-    for caminho in MANIFESTO.glob("*.json"):
+    for caminho in manifesto.glob("*.json"):
         with caminho.open("r", encoding="utf-8") as arquivo:
             registro = json.load(arquivo)
         if (
@@ -221,12 +227,14 @@ def _get_etag(url: str) -> str | None:
     etag = r.headers.get("ETag")
     return etag
 
-def precisa_baixar(fonte: Fonte, ultimo: dict | None, etag_atual: str | None) -> bool:
+def precisa_baixar(
+    fonte: Fonte, ultimo: dict | None, etag_atual: str | None, destino: Path
+) -> bool:
     if ultimo is None:
         print(f"[{fonte.rotulo}] primeiro download")
         return True
     
-    caminho = RAIZ / ultimo["caminho"]
+    caminho = destino / ultimo["caminho"]
     etag_ultimo = ultimo.get("etag")
     
     if etag_ultimo is None or etag_atual is None:
@@ -259,10 +267,12 @@ def retry(func, *args, tentativas: int = 3):
                 print(f"[tentativa {t + 1}/{tentativas}] Erro: {e}. Tentando novamente em {2 ** t + j:.2f} segundos...")
                 time.sleep(2 ** t + j)
 
-def registrar(download: Download, extraidos: list[str]):
+def registrar(download: Download, extraidos: list[str], destino: Path) -> None:
+    manifesto = destino / "_manifesto"
+
     registro = asdict(download)
     
-    registro["caminho"] = download.caminho.relative_to(RAIZ).as_posix()
+    registro["caminho"] = download.caminho.relative_to(destino).as_posix()
     registro["baixado_em"] = download.baixado_em.isoformat()
     if download.competencia is not None:
         registro["competencia"] = download.competencia.isoformat()
@@ -274,13 +284,13 @@ def registrar(download: Download, extraidos: list[str]):
     timestamp = download.baixado_em.astimezone(timezone.utc).strftime(
         "%Y%m%dT%H%M%S%fZ"
     )
-    destino = MANIFESTO / f"{download.fonte}{competencia_nome}_{timestamp}.json"
-    parcial = destino.with_suffix(destino.suffix + ".part")
+    caminho_registro = manifesto / f"{download.fonte}{competencia_nome}_{timestamp}.json"
+    parcial = caminho_registro.with_suffix(caminho_registro.suffix + ".part")
 
-    MANIFESTO.mkdir(parents=True, exist_ok=True)
+    manifesto.mkdir(parents=True, exist_ok=True)
     with parcial.open("w", encoding="utf-8") as arquivo:
         json.dump(registro, arquivo, ensure_ascii=False)
-    parcial.replace(destino)
+    parcial.replace(caminho_registro)
 
 def main(argv: list[str] | None = None) -> int:
     parser = montar_parser()
@@ -300,16 +310,16 @@ def main(argv: list[str] | None = None) -> int:
     erros = []
     for fonte in fontes:
         try:
-            u = ultimo_download(fonte.nome, fonte.competencia)
+            u = ultimo_download(fonte.nome, args.destino, fonte.competencia)
             et = retry(_get_etag, fonte.url)
-            if not precisa_baixar(fonte, u, et):
+            if not precisa_baixar(fonte, u, et, args.destino):
                 print(f"[{fonte.rotulo}] sem atualização (ETag {et})")
                 continue
-            download = retry(baixar_stream, fonte)
+            download = retry(baixar_stream, fonte, args.destino)
             extraidos = []
             if download.caminho.suffix == ".zip":
                 extraidos = _extrair_zip(download.caminho)
-            registrar(download, extraidos)
+            registrar(download, extraidos, args.destino)
             print(f"[{fonte.rotulo}] ok: {download.caminho} | sha256={download.sha256[:12]}" )
         except Exception as e:
             if (
@@ -324,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[{fonte.rotulo}] {e}")
     if erros:
         print(f"\nConfira os erros e rode de novo para tentar: {' '.join(map(str, erros))}")
-    print(f"\nArquivos em: {DESTINO}")
+    print(f"\nArquivos em: {args.destino}")
     return 1 if erros else 0
 
 if __name__ ==  "__main__":
