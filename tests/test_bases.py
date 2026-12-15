@@ -18,8 +18,14 @@ def rede_safenet(monkeypatch):
 def test_parser_define_destino_padrao_e_aceita_override(tmp_path):
     parser = bases.montar_parser()
 
-    assert parser.parse_args([]).destino == bases.RAIZ / "dados"
+    assert parser.parse_args([]).destino is None
     assert parser.parse_args(["--destino", str(tmp_path)]).destino == tmp_path
+    ajuda = " ".join(parser.format_help().split())
+    assert "padrão: <raiz do repositório>/dados)." in ajuda
+
+
+def test_destino_padrao_aponta_para_dados_na_raiz_do_repositorio():
+    assert bases._destino_padrao() == bases.Path(__file__).resolve().parents[1] / "dados"
 
 
 @pytest.mark.parametrize(
@@ -332,9 +338,28 @@ def test_main_retorna_zero_quando_nao_ha_atualizacao(monkeypatch, tmp_path):
         return False
 
     monkeypatch.setattr(bases, "precisa_baixar", sem_atualizacao)
+    monkeypatch.delattr(bases, "__file__")
 
     assert bases.main(["--fontes", "cmed", "--destino", str(tmp_path)]) == 0
     assert destinos == [tmp_path]
+
+
+def test_main_resolve_destino_padrao_quando_nao_informado(monkeypatch, tmp_path):
+    fonte = bases.Fonte("cmed", "https://exemplo/base.csv", "data_download")
+    destino_padrao = tmp_path / "dados"
+    destinos = []
+    monkeypatch.setattr(bases, "FONTES", [fonte])
+    monkeypatch.setattr(bases, "_destino_padrao", lambda: destino_padrao)
+    monkeypatch.setattr(bases, "_get_etag", lambda url: '"v1"')
+
+    def sem_atualizacao(fonte, ultimo, etag, destino):
+        destinos.append(destino)
+        return False
+
+    monkeypatch.setattr(bases, "precisa_baixar", sem_atualizacao)
+
+    assert bases.main(["--fontes", "cmed"]) == 0
+    assert destinos == [destino_padrao]
 
 
 def test_main_retorna_um_quando_uma_fonte_falha(monkeypatch, tmp_path):

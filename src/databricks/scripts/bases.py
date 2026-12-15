@@ -10,8 +10,6 @@ from datetime import date, datetime, timezone
 from dataclasses import dataclass, asdict
 from exceptions import TamanhoDivergenteError
 
-RAIZ = Path(__file__).resolve().parents[3]
-
 URL_BASE = 'https://dados.anvisa.gov.br/dados/'
 REQUEST_TIMEOUT = (15, 60)
 
@@ -71,6 +69,10 @@ def competencia(texto: str) -> date:
     return resultado
 
 
+def _destino_padrao() -> Path:
+    return Path(__file__).resolve().parents[3] / "dados"
+
+
 def montar_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Baixa bases públicas de medicamentos.")
     parser.add_argument(
@@ -94,8 +96,8 @@ def montar_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--destino",
         type=Path,
-        default=RAIZ / "dados",
-        help="Diretório de destino para os arquivos baixados (padrão: %(default)s).",
+        default=None,
+        help="Diretório de destino (padrão: <raiz do repositório>/dados).",
     )
     return parser
 
@@ -295,6 +297,7 @@ def registrar(download: Download, extraidos: list[str], destino: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = montar_parser()
     args = parser.parse_args(argv)
+    destino = args.destino if args.destino is not None else _destino_padrao()
 
     fontes = [fonte for fonte in FONTES if fonte.nome in args.fontes]
     if "sngpc" in args.fontes:
@@ -310,16 +313,16 @@ def main(argv: list[str] | None = None) -> int:
     erros = []
     for fonte in fontes:
         try:
-            u = ultimo_download(fonte.nome, args.destino, fonte.competencia)
+            u = ultimo_download(fonte.nome, destino, fonte.competencia)
             et = retry(_get_etag, fonte.url)
-            if not precisa_baixar(fonte, u, et, args.destino):
+            if not precisa_baixar(fonte, u, et, destino):
                 print(f"[{fonte.rotulo}] sem atualização (ETag {et})")
                 continue
-            download = retry(baixar_stream, fonte, args.destino)
+            download = retry(baixar_stream, fonte, destino)
             extraidos = []
             if download.caminho.suffix == ".zip":
                 extraidos = _extrair_zip(download.caminho)
-            registrar(download, extraidos, args.destino)
+            registrar(download, extraidos, destino)
             print(f"[{fonte.rotulo}] ok: {download.caminho} | sha256={download.sha256[:12]}" )
         except Exception as e:
             if (
@@ -334,8 +337,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[{fonte.rotulo}] {e}")
     if erros:
         print(f"\nConfira os erros e rode de novo para tentar: {' '.join(map(str, erros))}")
-    print(f"\nArquivos em: {args.destino}")
+    print(f"\nArquivos em: {destino}")
     return 1 if erros else 0
 
-if __name__ ==  "__main__":
-    raise SystemExit(main())
+if __name__ == "__main__":
+    codigo = main()
+    if codigo != 0:
+        raise SystemExit(codigo)
