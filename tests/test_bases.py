@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 import bases
@@ -13,7 +15,7 @@ def rede_safenet(monkeypatch, tmp_path):
     monkeypatch.setattr(bases.time, "sleep", lambda segundos: None)
     monkeypatch.setattr(bases, "RAIZ", tmp_path)
     monkeypatch.setattr(bases, "DESTINO", tmp_path / "dados")
-    monkeypatch.setattr(bases, "MANIFESTO", tmp_path / "manifesto.jsonl")
+    monkeypatch.setattr(bases, "MANIFESTO", tmp_path / "dados" / "_manifesto")
 
 
 @pytest.mark.parametrize(
@@ -71,18 +73,67 @@ def test_precisa_baixar_confere_etag_e_arquivo(
 
 
 def test_ultimo_download_retorna_registro_mais_recente_da_fonte_e_competencia(
-    tmp_path,
+    monkeypatch,
 ):
-    registros = [
-        {"fonte": "sngpc", "competencia": "2026-10-01", "etag": "antiga"},
-        {"fonte": "cmed", "competencia": None, "etag": "outra fonte"},
-        {"fonte": "sngpc", "competencia": "2026-10-01", "etag": "atual"},
-        {"fonte": "sngpc", "competencia": "2026-11-01", "etag": "outro mês"},
+    bases.MANIFESTO.mkdir(parents=True)
+    mais_novo = {
+        "fonte": "sngpc",
+        "competencia": "2026-10-01",
+        "baixado_em": "2026-12-14T12:00:00+00:00",
+        "etag": "atual",
+    }
+    mais_antigo = {
+        "fonte": "sngpc",
+        "competencia": "2026-10-01",
+        "baixado_em": "2026-12-13T12:00:00+00:00",
+        "etag": "antiga",
+    }
+    outros = [
+        {
+            "fonte": "cmed",
+            "competencia": None,
+            "baixado_em": "2026-12-15T12:00:00+00:00",
+            "etag": "outra fonte",
+        },
+        {
+            "fonte": "sngpc",
+            "competencia": "2026-11-01",
+            "baixado_em": "2026-12-16T12:00:00+00:00",
+            "etag": "outro mês",
+        },
     ]
-    bases.MANIFESTO.write_text(
-        "\n".join(bases.json.dumps(registro) for registro in registros) + "\n",
+    arquivo_novo = bases.MANIFESTO / "01_novo.json"
+    arquivo_antigo = bases.MANIFESTO / "02_antigo.json"
+    arquivo_novo.write_text(bases.json.dumps(mais_novo), encoding="utf-8")
+    arquivo_antigo.write_text(bases.json.dumps(mais_antigo), encoding="utf-8")
+    for indice, registro in enumerate(outros):
+        (bases.MANIFESTO / f"outro_{indice}.json").write_text(
+            bases.json.dumps(registro), encoding="utf-8"
+        )
+    (bases.MANIFESTO / "03_incompleto.json.part").write_text(
+        bases.json.dumps(
+            {
+                **mais_novo,
+                "baixado_em": "2026-12-17T12:00:00+00:00",
+                "etag": "parcial",
+            }
+        ),
         encoding="utf-8",
     )
+
+    glob_original = type(bases.MANIFESTO).glob
+
+    def glob_em_ordem_nao_cronologica(pasta, padrao):
+        if pasta == bases.MANIFESTO and padrao == "*.json":
+            demais_arquivos = (
+                arquivo
+                for arquivo in glob_original(pasta, padrao)
+                if arquivo not in {arquivo_novo, arquivo_antigo}
+            )
+            return iter([arquivo_novo, arquivo_antigo, *demais_arquivos])
+        return glob_original(pasta, padrao)
+
+    monkeypatch.setattr(type(bases.MANIFESTO), "glob", glob_em_ordem_nao_cronologica)
 
     resultado = bases.ultimo_download("sngpc", bases.date(2026, 10, 1))
 
@@ -93,13 +144,57 @@ def test_ultimo_download_sem_manifesto_retorna_none():
     assert bases.ultimo_download("cmed") is None
 
 
-def test_ultimo_download_ignora_linhas_em_branco():
-    bases.MANIFESTO.write_text(
-        '\n{"fonte": "cmed", "competencia": null, "etag": "v1"}\n',
+def test_ultimo_download_aceita_espacos_em_arquivo_json():
+    bases.MANIFESTO.mkdir(parents=True)
+    (bases.MANIFESTO / "registro.json").write_text(
+        '\n{"fonte": "cmed", "competencia": null, "etag": "v1", '
+        '"baixado_em": "2026-12-14T12:00:00+00:00"}\n',
         encoding="utf-8",
     )
 
     assert bases.ultimo_download("cmed")["etag"] == "v1"
+
+
+@pytest.mark.parametrize(
+    ("fonte", "competencia", "nome_esperado"),
+    [
+        ("cmed", None, "cmed_20261215T112233123456Z.json"),
+        ("sngpc", bases.date(2026, 10, 1), "sngpc_202610_20261215T112233123456Z.json"),
+    ],
+)
+def test_registrar_cria_arquivo_json_atomico(
+    fonte, competencia, nome_esperado
+):
+    download = bases.Download(
+        fonte=fonte,
+        url="https://exemplo/base.csv",
+        caminho=bases.RAIZ / "dados" / "base.csv",
+        bytes=5,
+        sha256="abc123",
+        etag='"v1"',
+        last_modified=None,
+        baixado_em=bases.datetime(
+            2026, 12, 15, 11, 22, 33, 123456, tzinfo=bases.timezone.utc
+        ),
+        competencia=competencia,
+    )
+
+    bases.registrar(download, ["base.csv"])
+    segundo_download = replace(
+        download,
+        baixado_em=download.baixado_em.replace(microsecond=123457),
+    )
+    bases.registrar(segundo_download, ["base.csv"])
+
+    arquivos = list(bases.MANIFESTO.glob("*.json"))
+    assert len(arquivos) == 2
+    arquivo = next(arquivo for arquivo in arquivos if arquivo.name == nome_esperado)
+    assert all(":" not in arquivo.name for arquivo in arquivos)
+    assert not list(bases.MANIFESTO.glob("*.part"))
+    registro = bases.json.loads(arquivo.read_text(encoding="utf-8"))
+    assert registro["caminho"] == "dados/base.csv"
+    assert registro["extraidos"] == ["base.csv"]
+    assert registro["baixado_em"] == "2026-12-15T11:22:33.123456+00:00"
 
 
 def test_retry_repete_erro_transitorio_sem_esperar():

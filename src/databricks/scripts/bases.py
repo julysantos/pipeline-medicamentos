@@ -24,7 +24,7 @@ ERROS_PARA_RETENTATIVA = (
     requests.exceptions.ChunkedEncodingError,
 )
 
-MANIFESTO = DESTINO / "manifesto.jsonl"
+MANIFESTO = DESTINO / "_manifesto"
 @dataclass(frozen=True)
 class Fonte:
     nome: str
@@ -198,21 +198,22 @@ def ultimo_download(fonte_nome: str, competencia: date | None = None) -> dict | 
         return None
 
     competencia_texto = competencia.isoformat() if competencia is not None else None
-    
-    with MANIFESTO.open("r", encoding="utf-8") as m:
-        ultimo = None
-        for linha in m:
-            linha = linha.strip()
-            if not linha:
-                continue
-            registro = json.loads(linha)
-            if (
-                registro["fonte"] == fonte_nome
-                and registro.get("competencia") == competencia_texto
-            ):
-                ultimo = registro
-    
-    return ultimo 
+    registros = []
+    for caminho in MANIFESTO.glob("*.json"):
+        with caminho.open("r", encoding="utf-8") as arquivo:
+            registro = json.load(arquivo)
+        if (
+            registro["fonte"] == fonte_nome
+            and registro.get("competencia") == competencia_texto
+        ):
+            registros.append(registro)
+
+    if not registros:
+        return None
+    return max(
+        registros,
+        key=lambda registro: datetime.fromisoformat(registro["baixado_em"]),
+    )
  
 def _get_etag(url: str) -> str | None:
     r = requests.head(url=url, timeout=REQUEST_TIMEOUT, allow_redirects=True)
@@ -266,9 +267,20 @@ def registrar(download: Download, extraidos: list[str]):
     if download.competencia is not None:
         registro["competencia"] = download.competencia.isoformat()
     registro["extraidos"] = extraidos
-    
-    with MANIFESTO.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(registro, ensure_ascii=False) + "\n")
+
+    competencia_nome = (
+        f"_{download.competencia:%Y%m}" if download.competencia is not None else ""
+    )
+    timestamp = download.baixado_em.astimezone(timezone.utc).strftime(
+        "%Y%m%dT%H%M%S%fZ"
+    )
+    destino = MANIFESTO / f"{download.fonte}{competencia_nome}_{timestamp}.json"
+    parcial = destino.with_suffix(destino.suffix + ".part")
+
+    MANIFESTO.mkdir(parents=True, exist_ok=True)
+    with parcial.open("w", encoding="utf-8") as arquivo:
+        json.dump(registro, arquivo, ensure_ascii=False)
+    parcial.replace(destino)
 
 def main(argv: list[str] | None = None) -> int:
     parser = montar_parser()
