@@ -19,7 +19,7 @@ As duas são sobrescritas na fonte, sem histórico, e têm formatos diferentes. 
 flowchart LR
     A[ANVISA<br/>CMED e registros] -->|bases.py| L[(Landing<br/>arquivos originais)]
     L --> B[(Bronze<br/>tudo como texto)]
-    B -.-> S[(Silver<br/>tipos e qualidade)]
+    B --> S[(Silver<br/>tipos e qualidade)]
     S -.-> G[(Gold<br/>produto_referencia)]
 ```
 
@@ -89,6 +89,8 @@ Feito no Free Edition, só com computação serverless.
 ```
 
 4. Execute o notebook [`01_bronze.py`](notebooks/01_bronze.py), que carrega os arquivos nas tabelas `bronze.cmed` e `bronze.registro`.
+5. Execute o notebook [`02_silver_cmed.py`](notebooks/02_silver_cmed.py), que checa a qualidade e grava `silver.cmed_apresentacao` e `silver.cmed_ean`.
+6. Execute [`sql/01_comentarios.sql`](sql/01_comentarios.sql) para documentar as tabelas no Unity Catalog.
 
 ## Testes
 
@@ -99,6 +101,8 @@ uv run pytest
 São 34 testes do script de ingestão, sem acesso à rede. Eles cobrem a escolha do último download, as novas tentativas, a divergência de tamanho, o manifesto, os argumentos e os códigos de saída.
 
 Nas tabelas, cada carga é comparada com uma contagem feita direto no arquivo. Na bronze da CMED, o arquivo e o Spark deram o mesmo resultado: 26.635 linhas e 26.635 códigos GGREM distintos. Na dos registros, 230.352 linhas no snapshot de 16/12/2026.
+
+Na silver, a CMED vira duas tabelas: 26.635 apresentações, com 52 colunas de preço em `decimal(12,2)`, e 27.895 códigos de barras. A conferência pegou um erro de uma linha só: contando por registro em vez de GGREM, o total caía para 27.894. Um mesmo produto tem dois GGREMs com o mesmo registro e o mesmo código de barras, e por isso a chave de preço é o GGREM.
 
 <!-- TODO: seção "Resultados" com prints, sem o e-mail visível:
      docs/img/job.png (Job verde) e docs/img/bronze_cmed.png (tabela no Catalog Explorer) -->
@@ -112,9 +116,9 @@ Atualizado em 16/12/2026.
 - Estrutura no Unity Catalog: schemas e Volume
 - Ingestão da CMED e dos registros executada como Job no Databricks
 - Bronze da CMED e dos registros, conferidas com os arquivos de origem
+- Silver da CMED: preços numéricos, códigos de barras em linhas e checagens que interrompem a carga
 
 **Em andamento**
-- Silver da CMED, com checagens de qualidade
 - Comentários de tabelas e colunas no Unity Catalog
 
 **Planejado**
@@ -128,7 +132,10 @@ Atualizado em 16/12/2026.
 
 Escrevo a lógica do pipeline e uso IA como apoio. O Claude ajuda com roteiros, revisão, testes e o rascunho deste README. O Genie, do Databricks, entra para explicar erros e rascunhar consultas e comentários. Nada entra sem eu entender e conferir com os dados.
 
-<!-- TODO: um ou dois exemplos reais: o que pedi, o que veio, como conferi -->
+Dois exemplos com o Genie:
+
+- **Acertou.** Pedi uma consulta para contar os códigos de barras ligados a mais de um GGREM. Ele respondeu 161, o mesmo número obtido direto no arquivo da ANVISA.
+- **Errou com segurança.** No rascunho dos comentários das tabelas, escreveu por extenso a sigla GGREM e afirmou que nada precisava de conferência. A expansão não aparece no dicionário oficial da CMED, então saiu do texto.
 
 ## Autoria
 
