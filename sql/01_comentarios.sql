@@ -1,15 +1,6 @@
--- feito pelo Genie
+-- Comentários da silver da CMED. Executar depois do notebook 02_silver_cmed.
+-- Rascunho do Genie, revisado com o dicionário de dados da CMED.
 
-SELECT COUNT(*) AS eans_em_multiplos_ggrem
-FROM (
-  SELECT ean
-  FROM medicamentos.silver.cmed_ean
-  WHERE ean IS NOT NULL AND ean != ''
-  GROUP BY ean
-  HAVING COUNT(DISTINCT codigo_ggrem) > 1
-)
-
--- Tabelas
 COMMENT ON TABLE medicamentos.silver.cmed_apresentacao IS
   'Apresentações de medicamentos da CMED/ANVISA, uma linha por código GGREM, com preços e flags de comercialização.';
 
