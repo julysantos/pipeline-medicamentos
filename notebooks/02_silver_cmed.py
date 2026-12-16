@@ -10,8 +10,7 @@ def snapshot_atual(tabela: str):
   ultima = df.agg(f.max("data_download")).first()[0]
   df_filtrado = df.filter(f.col("data_download") == ultima)
   return df_filtrado
-
-assert snapshot_atual("medicamentos.bronze.registro").count() == 230352
+  
 cmed = snapshot_atual("medicamentos.bronze.cmed") 
 
 
@@ -63,35 +62,45 @@ ean = (
 
 # COMMAND ----------
 
+def checar(nome: str, falhas: int, critica: bool = True):
+    if falhas == 0:
+        print(f"{nome}: ok")
+    elif critica:
+        raise ValueError(f"{nome}: {falhas} falha(s)")
+    else:
+        print(f"AVISO: {nome}: {falhas} falha(s)")
+
+# COMMAND ----------
+
+
+checar("linhas", int(apresentacao.isEmpty()))
+checar("colunas", int(len(apresentacao.columns) == 0))
+checar(
+    "ggrem distintos",
+    apresentacao.count()
+    - apresentacao.select("codigo_ggrem").distinct().count(),
+)
+apresentacao.printSchema()
+
+apresentacao.groupBy("data_download").count().orderBy("data_download").show()
+apresentacao.select(f.max(f.greatest(*colunas_preco)).alias("max_preco")).show()
+
+# COMMAND ----------
+
+
+
+checar("apresentações", int(apresentacao.isEmpty()))
+checar("pf_20 nulo", apresentacao.filter(f.col("pf_20").isNull()).count())
+checar("pmc_20 nulo sem restrição hospitalar", apresentacao.filter((f.col("restricao_hospitalar") != "Sim") & f.col("pmc_20").isNull()).count())
+checar("registro nulo", apresentacao.filter(f.col("registro").isNull()).count(), critica=False)
+checar("eans", int(ean.isEmpty()))
+checar("par GGREM + EAN repetido", ean.count() - ean.distinct().count())
+checar(
+    "GGREM repetido",
+    apresentacao.count() - apresentacao.select("codigo_ggrem").distinct().count(),
+)
+
+# COMMAND ----------
+
 gravar_silver(apresentacao, "medicamentos.silver.cmed_apresentacao")
 gravar_silver(ean, "medicamentos.silver.cmed_ean")
-
-# COMMAND ----------
-
-silver_cmed_apresentacao = spark.table("medicamentos.silver.cmed_apresentacao")
-print("linhas:", silver_cmed_apresentacao.count())
-print("colunas:", len(silver_cmed_apresentacao.columns))
-print("ggrem distintos:", silver_cmed_apresentacao.select("codigo_ggrem").distinct().count())
-silver_cmed_apresentacao.printSchema()
-
-
-print("colunas:", len(silver_cmed_apresentacao.columns))
-silver_cmed_apresentacao.groupBy("data_download").count().orderBy("data_download").show()
-silver_cmed_apresentacao.select(f.max(f.greatest(*colunas_preco)).alias("max_preco")).show()
-
-# COMMAND ----------
-
-silver_cmed_ean = spark.table("medicamentos.silver.cmed_ean")
-print("apresentações:", silver_cmed_apresentacao.count())
-print("pf_20 nulo:", silver_cmed_apresentacao.filter(f.col("pf_20").isNull()).count())
-print("pmc_20 nulo:", silver_cmed_apresentacao.filter(f.col("pmc_20").isNull()).count())
-print("registro nulo:", silver_cmed_apresentacao.filter(f.col("registro").isNull()).count())
-print("eans:", silver_cmed_ean.count())
-print(
-    "pares distintos:",
-    silver_cmed_apresentacao
-    .join(silver_cmed_ean, "codigo_ggrem")
-    .select("codigo_ggrem", "ean")
-    .distinct()
-    .count(),
-)
