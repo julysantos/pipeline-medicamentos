@@ -14,8 +14,8 @@ wheels/
 .vscode
 .claude
 .idea
+CLAUDE.md
 
-# Dados baixados e cache do PySUS
+# Dados baixados localmente
 dados/
-.pysus_cache/
-src/data/
+

@@ -61,7 +61,7 @@ O [`bases.py`](src/databricks/scripts/bases.py) é Python puro, sem Spark, e rod
 | Bronze toda em texto | Um preço como `27,44*` chega intacto, e a regra de conversão fica visível na silver |
 | Manifesto com um JSON por download | Não depende de acrescentar linhas a um arquivo, e o script continua sem Spark |
 | Recarregar a bronze por completo | As bases são pequenas, e rodar duas vezes não duplica linhas. A carga incremental fica para as maiores |
-| Manter `Ativo e Inativo` quando a fonte traz os dois | Cerca de 2.400 registros aparecem nas duas situações, em linhas idênticas nas outras colunas. Não encontrei explicação na documentação da ANVISA, então a gold mostra a dúvida em vez de escolher um lado |
+| Manter `Ativo e Inativo` quando a fonte traz os dois | Cerca de 2.400 registros aparecem nas duas situações, em linhas idênticas nas outras colunas. A documentação consultada da ANVISA não explica o motivo, então a gold mostra a dúvida em vez de escolher um lado |
 | Marcar o código de barras duvidoso em vez de apagar | `ean_ambiguo` indica o código ligado a mais de um GGREM, e `ean_valido`, se o dígito verificador está certo. Só sai da tabela o código de um dígito repetido, como `0000000000000` |
 | Spark para dados que hoje são pequenos | CMED e registros caberiam no PostgreSQL. O volume vem com o SNGPC: 12 meses dão cerca de 15 GB de CSV |
 
@@ -155,11 +155,11 @@ Atualizado em 17/12/2026.
 
 ## Uso de IA
 
-Escrevo a lógica do pipeline e uso IA como apoio. O Claude ajuda com roteiros, revisão, testes e o rascunho deste README. O Genie, do Databricks, entra para explicar erros e rascunhar consultas e comentários. Nada entra sem eu entender e conferir com os dados.
+A lógica do pipeline é escrita à mão, com IA como apoio. O Claude ajuda com roteiros, esqueletos de código, revisão, testes e o rascunho deste README. O Genie, do Databricks, rascunha consultas e comentários das tabelas. Toda sugestão é revisada e conferida com os dados antes de entrar no projeto.
 
-Dois exemplos com o Genie:
+Dois exemplos do Genie:
 
-- **Acertou.** Pedi uma consulta para contar os códigos de barras ligados a mais de um GGREM. Ele respondeu 161, o mesmo número obtido direto no arquivo da ANVISA. Depois, na gold, apareceu que um deles era o `0000000000000`: as duas contagens eram iguais e tinham o mesmo erro.
+- **Acertou.** A consulta gerada para contar os códigos de barras ligados a mais de um GGREM deu 161, o mesmo número obtido direto no arquivo da ANVISA. Mais tarde, a revisão da gold mostrou que um deles era o `0000000000000`: as duas contagens eram iguais e tinham o mesmo erro.
 - **Errou com segurança.** No rascunho dos comentários das tabelas, escreveu por extenso a sigla GGREM e afirmou que nada precisava de conferência. A expansão não aparece no dicionário oficial da CMED, então saiu do texto.
 
 ## Autoria
