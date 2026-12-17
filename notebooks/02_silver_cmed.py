@@ -57,8 +57,15 @@ ean = (
     cmed
     .select("codigo_ggrem", f.explode(f.array("ean_1", "ean_2", "ean_3")).alias("ean"))
     .withColumn("ean", f.trim(f.col("ean")))
-    .filter(f.col("ean").rlike(r"^\d+$"))
+    .filter(f.col("ean").rlike(r"^\d+$")).filter(~f.col("ean").rlike(r"^(\d)\1+$"))
 )
+
+d = f.lpad("ean", 14, "0")
+soma = sum(
+    f.substring(d, i + 1, 1).cast("int") * (3 if i % 2 == 0 else 1)
+    for i in range(14)
+)
+ean = ean.withColumn("ean_valido", (soma % 10) == 0)
 
 # COMMAND ----------
 
@@ -87,8 +94,6 @@ apresentacao.select(f.max(f.greatest(*colunas_preco)).alias("max_preco")).show()
 
 # COMMAND ----------
 
-
-
 checar("apresentações", int(apresentacao.isEmpty()))
 checar("pf_20 nulo", apresentacao.filter(f.col("pf_20").isNull()).count())
 checar("pmc_20 nulo sem restrição hospitalar", apresentacao.filter((f.col("restricao_hospitalar") != "Sim") & f.col("pmc_20").isNull()).count())
@@ -99,6 +104,7 @@ checar(
     "GGREM repetido",
     apresentacao.count() - apresentacao.select("codigo_ggrem").distinct().count(),
 )
+checar("EAN com dígito verificador errado", ean.filter(~f.col("ean_valido")).count(), critica=False)
 
 # COMMAND ----------
 

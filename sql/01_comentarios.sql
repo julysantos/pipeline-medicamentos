@@ -41,3 +41,6 @@ COMMENT ON COLUMN medicamentos.silver.cmed_ean.codigo_ggrem IS
 
 COMMENT ON COLUMN medicamentos.silver.cmed_ean.ean IS
   'Código de barras (EAN) da apresentação, extraído das colunas ean_1 a ean_3 da CMED.';
+
+COMMENT ON COLUMN medicamentos.silver.cmed_ean.ean_valido IS
+  'Indica (true/false) se o dígito verificador do EAN está correto. Códigos inválidos são mantidos como vieram da CMED.';
